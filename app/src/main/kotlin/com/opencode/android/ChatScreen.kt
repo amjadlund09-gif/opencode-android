@@ -37,6 +37,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -64,7 +65,7 @@ internal fun ChatScreen(
     modifier: Modifier = Modifier,
 ) {
     val cs = MaterialTheme.colorScheme
-    var activeOverlay by remember { mutableStateOf("") } // "" | "models" | "history"
+    var activeOverlay by remember { mutableStateOf("") } // "" | "models" | "history" | "providers"
 
     LaunchedEffect(Setup.opencodeReady) {
         if (Setup.opencodeReady && !OpenCodeServer.running && !ChatState.serverConnecting) {
@@ -81,10 +82,15 @@ internal fun ChatScreen(
         // Top header bar
         ChatTopBar(
             modelsOpen = activeOverlay == "models",
+            providersOpen = activeOverlay == "providers",
             historyOpen = activeOverlay == "history",
             onToggleModels = {
                 activeOverlay = if (activeOverlay == "models") "" else "models"
                 if (activeOverlay == "models") ChatState.refreshModels()
+            },
+            onToggleProviders = {
+                activeOverlay = if (activeOverlay == "providers") "" else "providers"
+                if (activeOverlay == "providers") ChatState.refreshProviders()
             },
             onToggleHistory = {
                 activeOverlay = if (activeOverlay == "history") "" else "history"
@@ -112,34 +118,41 @@ internal fun ChatScreen(
         }
 
         if (ChatState.errorMessage.isNotEmpty()) {
-            Surface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .border(1.dp, ErrRed.copy(alpha = 0.6f), RoundedCornerShape(12.dp)),
-                shape = RoundedCornerShape(12.dp),
-                color = ErrRed.copy(alpha = 0.1f),
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Icon(Ic.Warning, contentDescription = null, tint = ErrRed, modifier = Modifier.size(16.dp))
-                    Text(ChatState.errorMessage, fontSize = 12.sp, color = cs.onSurface, modifier = Modifier.weight(1f))
-                }
-            }
+            ErrorBanner(
+                message = ChatState.errorMessage,
+                onSwitchModel = {
+                    activeOverlay = "models"
+                    ChatState.refreshModels()
+                },
+                onConnectProvider = {
+                    activeOverlay = "providers"
+                    ChatState.refreshProviders()
+                },
+                onDismiss = { ChatState.clearError() },
+            )
         }
 
         // Main pane or overlay
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             when (activeOverlay) {
-                "models" -> ModelsOverlay(onClose = { activeOverlay = "" })
+                "models" -> ModelsOverlay(
+                    onOpenProviders = {
+                        activeOverlay = "providers"
+                        ChatState.refreshProviders()
+                    },
+                    onClose = { activeOverlay = "" },
+                )
+                "providers" -> ProvidersOverlay(onClose = { activeOverlay = "" })
                 "history" -> HistoryOverlay(onClose = { activeOverlay = "" })
                 else -> ConversationArea(
                     onOpenSetup = onOpenSetup,
                     onOpenModels = {
                         activeOverlay = "models"
                         ChatState.refreshModels()
+                    },
+                    onOpenProviders = {
+                        activeOverlay = "providers"
+                        ChatState.refreshProviders()
                     },
                 )
             }
@@ -152,19 +165,77 @@ internal fun ChatScreen(
 }
 
 @Composable
+private fun ErrorBanner(
+    message: String,
+    onSwitchModel: () -> Unit,
+    onConnectProvider: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, ErrRed.copy(alpha = 0.6f), RoundedCornerShape(12.dp)),
+        shape = RoundedCornerShape(12.dp),
+        color = ErrRed.copy(alpha = 0.1f),
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(Ic.Warning, contentDescription = null, tint = ErrRed, modifier = Modifier.size(16.dp))
+                Text(message, fontSize = 12.sp, color = cs.onSurface, modifier = Modifier.weight(1f))
+                IconButton(onClick = onDismiss, modifier = Modifier.size(24.dp)) {
+                    Icon(Ic.Close, contentDescription = "Dismiss", tint = cs.onSurfaceVariant, modifier = Modifier.size(14.dp))
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = onConnectProvider,
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    modifier = Modifier.height(30.dp),
+                ) {
+                    Icon(Ic.Key, contentDescription = null, modifier = Modifier.size(13.dp))
+                    Spacer(Modifier.width(5.dp))
+                    Text("Connect provider", fontSize = 11.5.sp)
+                }
+                OutlinedButton(
+                    onClick = onSwitchModel,
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    modifier = Modifier.height(30.dp),
+                ) {
+                    Icon(Ic.Sparkle, contentDescription = null, modifier = Modifier.size(13.dp))
+                    Spacer(Modifier.width(5.dp))
+                    Text("Switch model", fontSize = 11.5.sp)
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun ChatTopBar(
     modelsOpen: Boolean,
+    providersOpen: Boolean,
     historyOpen: Boolean,
     onToggleModels: () -> Unit,
+    onToggleProviders: () -> Unit,
     onToggleHistory: () -> Unit,
     onNewChat: () -> Unit,
 ) {
     val cs = MaterialTheme.colorScheme
     val freeCount = ChatState.models.count { it.free }
+    val connectedCount = ChatState.credentials.size
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         Icon(
             imageVector = Ic.Logo,
@@ -173,7 +244,6 @@ private fun ChatTopBar(
             modifier = Modifier.size(28.dp),
         )
 
-        // Clickable model pill chip
         val chipShape = RoundedCornerShape(20.dp)
         Row(
             modifier = Modifier
@@ -182,7 +252,7 @@ private fun ChatTopBar(
                 .background(if (modelsOpen) cs.primaryContainer else cs.surfaceVariant)
                 .border(1.dp, if (modelsOpen) cs.primary else cs.outlineVariant, chipShape)
                 .clickable(onClick = onToggleModels)
-                .padding(horizontal = 12.dp, vertical = 7.dp),
+                .padding(horizontal = 10.dp, vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
@@ -217,20 +287,32 @@ private fun ChatTopBar(
             )
         }
 
-        IconButton(onClick = onToggleHistory, modifier = Modifier.size(36.dp)) {
+        IconButton(onClick = onToggleProviders, modifier = Modifier.size(34.dp)) {
+            Icon(
+                imageVector = Ic.Key,
+                contentDescription = "Connect provider",
+                tint = when {
+                    providersOpen -> cs.primary
+                    connectedCount > 0 -> OkGreenText
+                    else -> cs.onSurfaceVariant
+                },
+                modifier = Modifier.size(19.dp),
+            )
+        }
+        IconButton(onClick = onToggleHistory, modifier = Modifier.size(34.dp)) {
             Icon(
                 imageVector = Ic.History,
                 contentDescription = "Chat history",
                 tint = if (historyOpen) cs.primary else cs.onSurfaceVariant,
-                modifier = Modifier.size(20.dp),
+                modifier = Modifier.size(19.dp),
             )
         }
-        IconButton(onClick = onNewChat, modifier = Modifier.size(36.dp)) {
+        IconButton(onClick = onNewChat, modifier = Modifier.size(34.dp)) {
             Icon(
                 imageVector = Ic.Add,
                 contentDescription = "New chat",
                 tint = cs.primary,
-                modifier = Modifier.size(22.dp),
+                modifier = Modifier.size(21.dp),
             )
         }
     }
@@ -240,6 +322,7 @@ private fun ChatTopBar(
 private fun ConversationArea(
     onOpenSetup: () -> Unit,
     onOpenModels: () -> Unit,
+    onOpenProviders: () -> Unit,
 ) {
     val cs = MaterialTheme.colorScheme
     val snapshot = ChatState.messages.toList()
@@ -266,7 +349,11 @@ private fun ConversationArea(
             .border(1.dp, cs.outlineVariant, RoundedCornerShape(16.dp)),
     ) {
         if (snapshot.isEmpty()) {
-            EmptyChatState(onOpenSetup = onOpenSetup, onOpenModels = onOpenModels)
+            EmptyChatState(
+                onOpenSetup = onOpenSetup,
+                onOpenModels = onOpenModels,
+                onOpenProviders = onOpenProviders,
+            )
         } else {
             SelectionContainer {
                 LazyColumn(
@@ -308,6 +395,7 @@ private fun ConversationArea(
 private fun EmptyChatState(
     onOpenSetup: () -> Unit,
     onOpenModels: () -> Unit,
+    onOpenProviders: () -> Unit,
 ) {
     val cs = MaterialTheme.colorScheme
     val ready = Setup.rootfsReady && Setup.opencodeReady
@@ -335,9 +423,9 @@ private fun EmptyChatState(
         Spacer(Modifier.height(6.dp))
         Text(
             text = if (ready) {
-                "Pick any of the free OpenCode models and start chatting."
+                "Pick any free OpenCode model, or connect GitHub Copilot / Gemini / OpenCode key."
             } else {
-                "Install Ubuntu, Node.js, and OpenCode in the Setup tab to unlock the 11+ free models."
+                "Install Ubuntu, Node.js, and OpenCode in the Setup tab to unlock OpenCode models."
             },
             fontSize = 13.sp,
             color = cs.onSurfaceVariant,
@@ -356,14 +444,24 @@ private fun EmptyChatState(
                 Text("Open Setup", fontWeight = FontWeight.SemiBold)
             }
         } else {
-            OutlinedButton(
-                onClick = onOpenModels,
-                shape = RoundedCornerShape(12.dp),
-            ) {
-                Icon(Ic.Sparkle, contentDescription = null, modifier = Modifier.size(15.dp))
-                Spacer(Modifier.width(6.dp))
-                val count = ChatState.models.count { it.free }
-                Text(if (count > 0) "Browse $count Free Models" else "Choose Free Model", fontSize = 13.sp)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = onOpenModels,
+                    shape = RoundedCornerShape(12.dp),
+                ) {
+                    Icon(Ic.Sparkle, contentDescription = null, modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(6.dp))
+                    val count = ChatState.models.count { it.free }
+                    Text(if (count > 0) "$count Free Models" else "Models", fontSize = 13.sp)
+                }
+                OutlinedButton(
+                    onClick = onOpenProviders,
+                    shape = RoundedCornerShape(12.dp),
+                ) {
+                    Icon(Ic.Key, contentDescription = null, modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Providers", fontSize = 13.sp)
+                }
             }
             Spacer(Modifier.height(14.dp))
             listOf(
@@ -557,21 +655,24 @@ private fun ChatInputBar() {
 }
 
 @Composable
-private fun ModelsOverlay(onClose: () -> Unit) {
+private fun ModelsOverlay(
+    onOpenProviders: () -> Unit,
+    onClose: () -> Unit,
+) {
     val cs = MaterialTheme.colorScheme
-    var freeOnly by remember { mutableStateOf(true) }
+    var freeOnly by remember { mutableStateOf(ChatState.credentials.isEmpty()) }
     var query by remember { mutableStateOf("") }
 
     val filtered = ChatState.models.filter { m ->
         (!freeOnly || m.free) &&
-            (query.isBlank() || m.name.contains(query, ignoreCase = true) || m.id.contains(query, ignoreCase = true))
+            (query.isBlank() || m.name.contains(query, ignoreCase = true) || m.fullId.contains(query, ignoreCase = true))
     }
 
     SectionCard(modifier = Modifier.fillMaxSize()) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Icon(Ic.Sparkle, contentDescription = null, tint = cs.primary, modifier = Modifier.size(18.dp))
             Text("Models", fontWeight = FontWeight.Bold, fontSize = 15.sp, modifier = Modifier.weight(1f))
@@ -586,11 +687,14 @@ private fun ModelsOverlay(onClose: () -> Unit) {
                     .clickable { freeOnly = !freeOnly }
                     .padding(horizontal = 10.dp, vertical = 5.dp),
             )
-            IconButton(onClick = { ChatState.refreshModels() }, modifier = Modifier.size(32.dp)) {
-                Icon(Ic.Refresh, contentDescription = "Reload", tint = cs.onSurfaceVariant, modifier = Modifier.size(17.dp))
+            IconButton(onClick = onOpenProviders, modifier = Modifier.size(30.dp)) {
+                Icon(Ic.Key, contentDescription = "Providers", tint = cs.onSurfaceVariant, modifier = Modifier.size(16.dp))
             }
-            IconButton(onClick = onClose, modifier = Modifier.size(32.dp)) {
-                Icon(Ic.Close, contentDescription = "Close", tint = cs.onSurfaceVariant, modifier = Modifier.size(18.dp))
+            IconButton(onClick = { ChatState.refreshModels() }, modifier = Modifier.size(30.dp)) {
+                Icon(Ic.Refresh, contentDescription = "Reload", tint = cs.onSurfaceVariant, modifier = Modifier.size(16.dp))
+            }
+            IconButton(onClick = onClose, modifier = Modifier.size(30.dp)) {
+                Icon(Ic.Close, contentDescription = "Close", tint = cs.onSurfaceVariant, modifier = Modifier.size(17.dp))
             }
         }
 
@@ -651,6 +755,282 @@ private fun ModelsOverlay(onClose: () -> Unit) {
                     }
                     if (selected) {
                         Icon(Ic.Check, contentDescription = "Selected", tint = cs.primary, modifier = Modifier.size(18.dp))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ProvidersOverlay(onClose: () -> Unit) {
+    val ctx = LocalContext.current
+    val cs = MaterialTheme.colorScheme
+    var query by remember { mutableStateOf("") }
+    var selectedForKey by remember { mutableStateOf<IntegrationInfo?>(null) }
+    var keyDraft by remember { mutableStateOf("") }
+    var manualCodeDraft by remember { mutableStateOf("") }
+
+    val featuredOrder = listOf(
+        "github-copilot",
+        "opencode",
+        "google",
+        "google-ai-plan",
+        "openai",
+        "openrouter",
+        "groq",
+        "deepseek",
+        "anthropic",
+    )
+
+    val filtered = ChatState.integrations
+        .filter { query.isBlank() || it.name.contains(query, ignoreCase = true) || it.id.contains(query, ignoreCase = true) }
+        .sortedWith(
+            compareBy(
+                { it.connectedCount == 0 },
+                {
+                    val idx = featuredOrder.indexOf(it.id)
+                    if (idx >= 0) idx else 999
+                },
+                { it.name.lowercase() },
+            ),
+        )
+
+    SectionCard(modifier = Modifier.fillMaxSize()) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(Ic.Key, contentDescription = null, tint = cs.primary, modifier = Modifier.size(18.dp))
+            Text("Connect Provider", fontWeight = FontWeight.Bold, fontSize = 15.sp, modifier = Modifier.weight(1f))
+            IconButton(onClick = { ChatState.refreshProviders() }, modifier = Modifier.size(30.dp)) {
+                Icon(Ic.Refresh, contentDescription = "Reload", tint = cs.onSurfaceVariant, modifier = Modifier.size(16.dp))
+            }
+            IconButton(onClick = onClose, modifier = Modifier.size(30.dp)) {
+                Icon(Ic.Close, contentDescription = "Close", tint = cs.onSurfaceVariant, modifier = Modifier.size(17.dp))
+            }
+        }
+
+        Text(
+            text = "Connect GitHub Copilot, an OpenCode API key, Gemini API key, or any provider to bypass anonymous free limits.",
+            fontSize = 12.sp,
+            color = cs.onSurfaceVariant,
+        )
+
+        if (ChatState.providerMessage.isNotEmpty()) {
+            val isErr = ChatState.providerMessage.startsWith("Failed") || ChatState.providerMessage.startsWith("OAuth failed")
+            Text(
+                text = ChatState.providerMessage,
+                fontSize = 12.sp,
+                color = if (isErr) ErrRed else OkGreenText,
+            )
+        }
+
+        // Active OAuth prompt card (e.g., GitHub Copilot device code)
+        val oauth = ChatState.activeOAuth
+        if (oauth != null) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(cs.primaryContainer.copy(alpha = 0.7f))
+                    .border(1.dp, cs.primary, RoundedCornerShape(12.dp))
+                    .padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text("Sign in: ${oauth.integrationId}", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                if (oauth.instructions.isNotEmpty()) {
+                    Text(oauth.instructions, fontFamily = FontFamily.Monospace, fontSize = 12.5.sp)
+                }
+                val codeOnly = Regex("([A-Z0-9]{4}-[A-Z0-9]{4})").find(oauth.instructions)?.groupValues?.getOrNull(1)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (oauth.url.isNotEmpty()) {
+                        Button(
+                            onClick = { AppEnv.openUrl(ctx, oauth.url) },
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        ) {
+                            Icon(Ic.Link, contentDescription = null, modifier = Modifier.size(14.dp))
+                            Spacer(Modifier.width(5.dp))
+                            Text("Open Browser", fontSize = 12.sp)
+                        }
+                    }
+                    if (codeOnly != null) {
+                        OutlinedButton(
+                            onClick = { AppEnv.copyText(ctx, "Device Code", codeOnly) },
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        ) {
+                            Icon(Ic.Copy, contentDescription = null, modifier = Modifier.size(14.dp))
+                            Spacer(Modifier.width(5.dp))
+                            Text("Copy $codeOnly", fontSize = 12.sp)
+                        }
+                    }
+                    TextButton(onClick = { ChatState.cancelOAuth() }) {
+                        Text("Cancel", fontSize = 12.sp, color = ErrRed)
+                    }
+                }
+                if (oauth.mode == "code" || oauth.paste) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedTextField(
+                            value = manualCodeDraft,
+                            onValueChange = { manualCodeDraft = it },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                            placeholder = { Text("Paste callback code (if asked)", fontSize = 12.sp) },
+                        )
+                        Button(
+                            onClick = {
+                                val c = manualCodeDraft
+                                manualCodeDraft = ""
+                                ChatState.completeManualOAuth(c)
+                            },
+                            enabled = !ChatState.providerBusy,
+                        ) {
+                            Text("Verify", fontSize = 12.sp)
+                        }
+                    }
+                }
+            }
+        }
+
+        // API Key entry card
+        val keyTarget = selectedForKey
+        if (keyTarget != null) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(cs.surfaceVariant)
+                    .padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text("Enter API Key · ${keyTarget.name}", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                OutlinedTextField(
+                    value = keyDraft,
+                    onValueChange = { keyDraft = it },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    placeholder = { Text("Paste API key...", fontSize = 12.5.sp) },
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        enabled = !ChatState.providerBusy && keyDraft.isNotBlank(),
+                        onClick = {
+                            val k = keyDraft
+                            keyDraft = ""
+                            selectedForKey = null
+                            ChatState.connectProviderKey(keyTarget.id, k)
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                    ) {
+                        Text("Save Key", fontSize = 12.sp)
+                    }
+                    TextButton(
+                        onClick = {
+                            selectedForKey = null
+                            keyDraft = ""
+                        },
+                    ) {
+                        Text("Cancel", fontSize = 12.sp)
+                    }
+                }
+            }
+        }
+
+        // Connected credentials list
+        if (ChatState.credentials.isNotEmpty()) {
+            Text("Connected Accounts", fontWeight = FontWeight.SemiBold, fontSize = 12.5.sp, color = OkGreenText)
+            ChatState.credentials.forEach { cred ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(cs.surfaceVariant.copy(alpha = 0.6f))
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(Ic.Check, contentDescription = null, tint = if (cred.active) OkGreen else cs.onSurfaceVariant, modifier = Modifier.size(16.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(cred.label, fontSize = 12.5.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(cred.integrationId + if (cred.active) " · active" else "", fontSize = 10.5.sp, color = cs.onSurfaceVariant)
+                    }
+                    if (!cred.active) {
+                        TextButton(onClick = { ChatState.activateCredential(cred.id) }) {
+                            Text("Use", fontSize = 11.5.sp)
+                        }
+                    }
+                    IconButton(onClick = { ChatState.removeCredential(cred.id) }, modifier = Modifier.size(28.dp)) {
+                        Icon(Ic.Delete, contentDescription = "Remove", tint = ErrRed, modifier = Modifier.size(15.dp))
+                    }
+                }
+            }
+        }
+
+        OutlinedTextField(
+            value = query,
+            onValueChange = { query = it },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(12.dp),
+            placeholder = { Text("Search providers (github, google, opencode, groq)...", fontSize = 12.5.sp) },
+        )
+
+        if (ChatState.providersLoading || ChatState.providerBusy) {
+            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+        }
+
+        LazyColumn(
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            items(filtered, key = { it.id }) { item ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(cs.surfaceVariant.copy(alpha = 0.45f))
+                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(item.name, fontWeight = FontWeight.Medium, fontSize = 13.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(
+                            text = item.id + if (item.connectedCount > 0) " · connected" else "",
+                            fontSize = 11.sp,
+                            color = if (item.connectedCount > 0) OkGreenText else cs.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (item.oauthMethodId.isNotEmpty()) {
+                        OutlinedButton(
+                            enabled = !ChatState.providerBusy,
+                            onClick = { ChatState.startProviderOAuth(item) { url -> AppEnv.openUrl(ctx, url) } },
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 5.dp),
+                        ) {
+                            Text("Sign in", fontSize = 11.5.sp)
+                        }
+                    }
+                    if (item.hasKey) {
+                        OutlinedButton(
+                            enabled = !ChatState.providerBusy,
+                            onClick = {
+                                selectedForKey = item
+                                keyDraft = ""
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 5.dp),
+                        ) {
+                            Text("Key", fontSize = 11.5.sp)
+                        }
                     }
                 }
             }

@@ -11,19 +11,30 @@ android {
         applicationId = "com.opencode.android"
         minSdk = 26
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "1.0.1"
 
         ndk {
             abiFilters += listOf("arm64-v8a")
         }
     }
 
+    signingConfigs {
+        create("opencode") {
+            storeFile = file("opencode.keystore")
+            storePassword = "opencode"
+            keyAlias = "opencode"
+            keyPassword = "opencode"
+        }
+    }
+
     buildTypes {
+        debug {
+            signingConfig = signingConfigs.getByName("opencode")
+        }
         release {
             isMinifyEnabled = false
-            // Debug keystore so the release APK installs directly on Android devices
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName("opencode")
         }
     }
 

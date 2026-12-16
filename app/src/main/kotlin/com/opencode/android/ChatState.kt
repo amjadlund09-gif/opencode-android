@@ -6,13 +6,15 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import org.json.JSONObject
 
 internal data class UiMessage(
     val id: String,
-    val role: String, // "user" | "assistant" | "system"
+    val role: String, // "user" | "assistant"
     val text: String,
     val reasoning: String = "",
     val modelName: String = "",
+    val errorText: String = "",
     val pending: Boolean = false,
 )
 
@@ -24,10 +26,20 @@ internal object ChatState {
     val messages = mutableStateListOf<UiMessage>()
     val models = mutableStateListOf<OpenCodeModel>()
     val sessions = mutableStateListOf<OpenCodeSession>()
+    val integrations = mutableStateListOf<IntegrationInfo>()
+    val credentials = mutableStateListOf<CredentialInfo>()
 
     var modelsLoading by mutableStateOf(false)
         private set
     var sessionsLoading by mutableStateOf(false)
+        private set
+    var providersLoading by mutableStateOf(false)
+        private set
+    var providerBusy by mutableStateOf(false)
+        private set
+    var providerMessage by mutableStateOf("")
+        private set
+    var activeOAuth by mutableStateOf<OAuthAttempt?>(null)
         private set
     var sending by mutableStateOf(false)
         private set
@@ -46,6 +58,7 @@ internal object ChatState {
         private set
 
     @Volatile private var pollGeneration = 0
+    @Volatile private var oauthPollGeneration = 0
 
     fun initFromPrefs() {
         selectedProviderId = AppEnv.selectedProvider()
@@ -55,6 +68,10 @@ internal object ChatState {
     fun selectedModelDisplay(): String {
         val found = models.firstOrNull { it.id == selectedModelId && it.providerId == selectedProviderId }
         return found?.name ?: selectedModelId
+    }
+
+    fun clearError() {
+        errorMessage = ""
     }
 
     fun ensureConnectedAndLoad() {
@@ -78,6 +95,7 @@ internal object ChatState {
                 statusLabel = "Ready"
                 loadModelsBlocking()
                 loadSessionsBlocking()
+                loadProvidersBlocking()
             } catch (e: Exception) {
                 statusLabel = "Error"
                 errorMessage = e.message ?: e.javaClass.simpleName
@@ -136,6 +154,184 @@ internal object ChatState {
         }
     }
 
+    fun refreshProviders() {
+        if (providersLoading) return
+        val t = Thread({
+            if (!OpenCodeServer.running && !OpenCodeServer.ensureRunning()) return@Thread
+            loadProvidersBlocking()
+        }, "opencode-providers")
+        t.isDaemon = true
+        t.start()
+    }
+
+    private fun loadProvidersBlocking() {
+        providersLoading = true
+        try {
+            val ints = OpenCodeClient.fetchIntegrations()
+            val creds = OpenCodeClient.fetchCredentials()
+            mainHandler.post {
+                integrations.clear()
+                integrations.addAll(ints)
+                credentials.clear()
+                credentials.addAll(creds)
+            }
+        } catch (_: Exception) {
+        } finally {
+            providersLoading = false
+        }
+    }
+
+    fun connectProviderKey(integrationId: String, apiKey: String, label: String = "") {
+        if (providerBusy || apiKey.isBlank()) return
+        providerBusy = true
+        providerMessage = "Connecting $integrationId..."
+        val t = Thread({
+            try {
+                if (!OpenCodeServer.ensureRunning()) {
+                    throw IllegalStateException("OpenCode server is not running")
+                }
+                OpenCodeClient.connectKey(integrationId, apiKey, label)
+                providerMessage = "Connected $integrationId!"
+                errorMessage = ""
+                loadProvidersBlocking()
+                loadModelsBlocking()
+            } catch (e: Exception) {
+                providerMessage = "Failed: ${e.message ?: e.javaClass.simpleName}"
+            } finally {
+                providerBusy = false
+            }
+        }, "opencode-connect-key")
+        t.isDaemon = true
+        t.start()
+    }
+
+    fun startProviderOAuth(
+        integration: IntegrationInfo,
+        onOpenUrl: (String) -> Unit,
+    ) {
+        if (providerBusy || integration.oauthMethodId.isEmpty()) return
+        providerBusy = true
+        providerMessage = "Starting ${integration.name} sign-in..."
+        val gen = ++oauthPollGeneration
+        val t = Thread({
+            try {
+                if (!OpenCodeServer.ensureRunning()) {
+                    throw IllegalStateException("OpenCode server is not running")
+                }
+                val answer = if (integration.id == "github-copilot") {
+                    JSONObject().put("deploymentType", "github.com")
+                } else null
+                val attempt = OpenCodeClient.startOAuth(integration.id, integration.oauthMethodId, answer)
+                mainHandler.post {
+                    activeOAuth = attempt
+                    if (attempt.url.isNotEmpty()) onOpenUrl(attempt.url)
+                }
+                providerMessage = attempt.instructions.ifEmpty { "Complete sign-in in browser..." }
+                providerBusy = false
+
+                if (attempt.mode == "auto") {
+                    pollOAuthLoop(attempt, gen)
+                }
+            } catch (e: Exception) {
+                providerBusy = false
+                providerMessage = "OAuth failed: ${e.message ?: e.javaClass.simpleName}"
+            }
+        }, "opencode-oauth-start")
+        t.isDaemon = true
+        t.start()
+    }
+
+    private fun pollOAuthLoop(attempt: OAuthAttempt, gen: Int) {
+        val deadline = System.currentTimeMillis() + 300_000L
+        while (gen == oauthPollGeneration && System.currentTimeMillis() < deadline) {
+            try {
+                Thread.sleep(2000)
+            } catch (_: InterruptedException) {
+                break
+            }
+            if (gen != oauthPollGeneration) break
+            try {
+                val (status, msg) = OpenCodeClient.pollOAuth(attempt.integrationId, attempt.attemptId)
+                when (status) {
+                    "complete" -> {
+                        mainHandler.post { activeOAuth = null }
+                        providerMessage = "Signed in to ${attempt.integrationId}!"
+                        errorMessage = ""
+                        loadProvidersBlocking()
+                        loadModelsBlocking()
+                        return
+                    }
+                    "failed", "expired" -> {
+                        mainHandler.post { activeOAuth = null }
+                        providerMessage = msg.ifEmpty { "Sign-in $status" }
+                        return
+                    }
+                }
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    fun completeManualOAuth(code: String) {
+        val attempt = activeOAuth ?: return
+        if (providerBusy) return
+        providerBusy = true
+        oauthPollGeneration++
+        val t = Thread({
+            try {
+                OpenCodeClient.completeOAuth(attempt.integrationId, attempt.attemptId, code.ifBlank { null })
+                mainHandler.post { activeOAuth = null }
+                providerMessage = "Signed in to ${attempt.integrationId}!"
+                errorMessage = ""
+                loadProvidersBlocking()
+                loadModelsBlocking()
+            } catch (e: Exception) {
+                providerMessage = "Failed: ${e.message ?: e.javaClass.simpleName}"
+            } finally {
+                providerBusy = false
+            }
+        }, "opencode-oauth-complete")
+        t.isDaemon = true
+        t.start()
+    }
+
+    fun cancelOAuth() {
+        val attempt = activeOAuth ?: return
+        oauthPollGeneration++
+        activeOAuth = null
+        providerMessage = ""
+        Thread({ OpenCodeClient.cancelOAuth(attempt.integrationId, attempt.attemptId) }, "opencode-oauth-cancel")
+            .apply { isDaemon = true }.start()
+    }
+
+    fun activateCredential(credId: String) {
+        val t = Thread({
+            try {
+                OpenCodeClient.activateCredential(credId)
+                loadProvidersBlocking()
+                loadModelsBlocking()
+            } catch (e: Exception) {
+                providerMessage = "Failed: ${e.message}"
+            }
+        }, "opencode-cred-act")
+        t.isDaemon = true
+        t.start()
+    }
+
+    fun removeCredential(credId: String) {
+        val t = Thread({
+            try {
+                OpenCodeClient.deleteCredential(credId)
+                loadProvidersBlocking()
+                loadModelsBlocking()
+            } catch (e: Exception) {
+                providerMessage = "Failed: ${e.message}"
+            }
+        }, "opencode-cred-del")
+        t.isDaemon = true
+        t.start()
+    }
+
     fun refreshSessions() {
         if (sessionsLoading) return
         val t = Thread({
@@ -164,6 +360,7 @@ internal object ChatState {
         selectedProviderId = model.providerId
         selectedModelId = model.id
         AppEnv.saveSelectedModel(model.providerId, model.id)
+        errorMessage = ""
         val sid = currentSessionId ?: return
         val t = Thread({
             try {
@@ -183,7 +380,7 @@ internal object ChatState {
         sending = false
         currentSessionId = null
         errorMessage = ""
-        synchronized(messages) { messages.clear() }
+        mainHandler.post { messages.clear() }
         statusLabel = if (OpenCodeServer.running) "Ready" else "Idle"
     }
 
@@ -220,21 +417,18 @@ internal object ChatState {
         statusLabel = "Connecting..."
         val gen = ++pollGeneration
 
-        // Show user message immediately for responsive UX.
         val tempUserId = "local_user_${System.currentTimeMillis()}"
         val tempAssistantId = "local_pending_${System.currentTimeMillis()}"
-        synchronized(messages) {
-            messages.add(UiMessage(id = tempUserId, role = "user", text = text))
-            messages.add(
-                UiMessage(
-                    id = tempAssistantId,
-                    role = "assistant",
-                    text = "",
-                    modelName = selectedModelId,
-                    pending = true,
-                ),
-            )
-        }
+        messages.add(UiMessage(id = tempUserId, role = "user", text = text))
+        messages.add(
+            UiMessage(
+                id = tempAssistantId,
+                role = "assistant",
+                text = "",
+                modelName = selectedModelId,
+                pending = true,
+            ),
+        )
 
         val t = Thread({
             try {
@@ -276,9 +470,7 @@ internal object ChatState {
                     }
                     if (sessionErr.isNotEmpty() && (hasNewReply || isIdle)) {
                         errorMessage = sessionErr
-                        mainHandler.post {
-                            if (gen == pollGeneration) messages.removeAll { it.id == tempAssistantId }
-                        }
+                        applyServerMessages(serverMsgs, gen, keepPendingIfNotDone = false)
                         break
                     }
                     val lastAssistant = serverMsgs.lastOrNull { it.role == "assistant" }
@@ -294,7 +486,7 @@ internal object ChatState {
             } catch (e: Exception) {
                 errorMessage = e.message ?: e.javaClass.simpleName
                 mainHandler.post {
-                    messages.removeAll { it.id == tempAssistantId }
+                    if (gen == pollGeneration) messages.removeAll { it.id == tempAssistantId }
                 }
             } finally {
                 if (gen == pollGeneration) {
@@ -335,15 +527,25 @@ internal object ChatState {
         gen: Int,
         keepPendingIfNotDone: Boolean = false,
     ) {
-        val mapped = list.mapIndexed { index, m ->
+        val mapped = ArrayList<UiMessage>(list.size)
+        for (index in list.indices) {
+            val m = list[index]
             val isLast = index == list.lastIndex
-            UiMessage(
-                id = m.id,
-                role = m.role,
-                text = m.text,
-                reasoning = m.reasoning,
-                modelName = m.modelName,
-                pending = keepPendingIfNotDone && isLast && m.role == "assistant" && !m.completed,
+            val isPending = keepPendingIfNotDone && isLast && m.role == "assistant" && !m.completed
+            // Never show a completely blank, non-pending assistant ghost card
+            if (m.role == "assistant" && !isPending && m.text.isBlank() && m.reasoning.isBlank()) {
+                continue
+            }
+            mapped.add(
+                UiMessage(
+                    id = m.id,
+                    role = m.role,
+                    text = m.text,
+                    reasoning = m.reasoning,
+                    modelName = m.modelName,
+                    errorText = m.errorText,
+                    pending = isPending,
+                ),
             )
         }
         mainHandler.post {

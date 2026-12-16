@@ -33,6 +33,31 @@ internal data class ServerMessage(
     val createdAt: Long,
 )
 
+internal data class IntegrationInfo(
+    val id: String,
+    val name: String,
+    val hasKey: Boolean,
+    val oauthMethodId: String,
+    val oauthLabel: String,
+    val connectedCount: Int,
+)
+
+internal data class CredentialInfo(
+    val id: String,
+    val integrationId: String,
+    val label: String,
+    val active: Boolean,
+)
+
+internal data class OAuthAttempt(
+    val integrationId: String,
+    val attemptId: String,
+    val url: String,
+    val instructions: String,
+    val mode: String, // "auto" | "code"
+    val paste: Boolean,
+)
+
 /**
  * HTTP v2 client for the local `opencode serve` instance running inside Ubuntu PRoot.
  */
@@ -68,6 +93,113 @@ internal object OpenCodeClient {
             return costObj.optDouble("input", 1.0) == 0.0 && costObj.optDouble("output", 1.0) == 0.0
         }
         return false
+    }
+
+    fun fetchIntegrations(): List<IntegrationInfo> {
+        val obj = requestJson("GET", "/api/integration")
+        val arr = obj.optJSONArray("data") ?: JSONArray()
+        val list = ArrayList<IntegrationInfo>(arr.length())
+        for (i in 0 until arr.length()) {
+            val it = arr.optJSONObject(i) ?: continue
+            val id = it.optString("id")
+            if (id.isEmpty()) continue
+            val name = it.optString("name", id).ifBlank { id }
+            val methods = it.optJSONArray("methods") ?: JSONArray()
+            var hasKey = false
+            var oauthId = ""
+            var oauthLabel = ""
+            for (j in 0 until methods.length()) {
+                val m = methods.optJSONObject(j) ?: continue
+                when (m.optString("type")) {
+                    "key" -> hasKey = true
+                    "oauth" -> if (oauthId.isEmpty()) {
+                        oauthId = m.optString("id")
+                        oauthLabel = m.optString("label", "Sign in")
+                    }
+                }
+            }
+            if (!hasKey && oauthId.isEmpty()) continue
+            val connCount = it.optJSONArray("connections")?.length() ?: 0
+            list.add(
+                IntegrationInfo(
+                    id = id,
+                    name = name,
+                    hasKey = hasKey,
+                    oauthMethodId = oauthId,
+                    oauthLabel = oauthLabel,
+                    connectedCount = connCount,
+                ),
+            )
+        }
+        return list
+    }
+
+    fun fetchCredentials(): List<CredentialInfo> {
+        val obj = requestJson("GET", "/api/credential")
+        val arr = obj.optJSONArray("data") ?: JSONArray()
+        val list = ArrayList<CredentialInfo>(arr.length())
+        for (i in 0 until arr.length()) {
+            val c = arr.optJSONObject(i) ?: continue
+            val id = c.optString("id")
+            if (id.isEmpty()) continue
+            list.add(
+                CredentialInfo(
+                    id = id,
+                    integrationId = c.optString("integrationID"),
+                    label = c.optString("label", "").ifBlank { c.optString("integrationID") },
+                    active = c.optBoolean("active", false),
+                ),
+            )
+        }
+        return list
+    }
+
+    fun connectKey(integrationId: String, key: String, label: String = "") {
+        val body = JSONObject().put("key", key.trim())
+        if (label.isNotBlank()) body.put("label", label.trim())
+        requestJson("POST", "/api/integration/$integrationId/connect/key", body)
+    }
+
+    fun startOAuth(integrationId: String, methodId: String, answer: JSONObject? = null): OAuthAttempt {
+        val body = JSONObject().put("methodID", methodId)
+        if (answer != null) body.put("answer", answer)
+        val res = requestJson("POST", "/api/integration/$integrationId/connect/oauth", body)
+        val d = res.getJSONObject("data")
+        return OAuthAttempt(
+            integrationId = integrationId,
+            attemptId = d.getString("attemptID"),
+            url = d.optString("url"),
+            instructions = d.optString("instructions"),
+            mode = d.optString("mode", "auto"),
+            paste = d.optBoolean("paste", false),
+        )
+    }
+
+    fun pollOAuth(integrationId: String, attemptId: String): Pair<String, String> {
+        val res = requestJson("GET", "/api/integration/$integrationId/connect/oauth/$attemptId")
+        val d = res.getJSONObject("data")
+        return d.optString("status", "pending") to d.optString("message", "")
+    }
+
+    fun completeOAuth(integrationId: String, attemptId: String, code: String?) {
+        val body = JSONObject()
+        if (!code.isNullOrBlank()) body.put("code", code.trim())
+        requestJson("POST", "/api/integration/$integrationId/connect/oauth/$attemptId/complete", body)
+    }
+
+    fun cancelOAuth(integrationId: String, attemptId: String) {
+        try {
+            requestJson("DELETE", "/api/integration/$integrationId/connect/oauth/$attemptId")
+        } catch (_: Exception) {
+        }
+    }
+
+    fun activateCredential(credentialId: String) {
+        requestJson("POST", "/api/credential/$credentialId/activate", JSONObject())
+    }
+
+    fun deleteCredential(credentialId: String) {
+        requestJson("DELETE", "/api/credential/$credentialId")
     }
 
     fun listSessions(): List<OpenCodeSession> {

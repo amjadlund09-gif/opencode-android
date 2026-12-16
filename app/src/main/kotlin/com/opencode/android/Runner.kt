@@ -149,6 +149,7 @@ internal object Runner {
         val pb = ProcessBuilder(args)
         pb.redirectErrorStream(mergeStderr)
         val env = pb.environment()
+        env.remove("LD_PRELOAD")
         env["PROOT_LOADER"] = loader.absolutePath
         env["PROOT_TMP_DIR"] = tmp.absolutePath
         env["PROOT_NO_SECCOMP"] = "1"
@@ -159,6 +160,7 @@ internal object Runner {
         ).joinToString(":")
         env["HOME"] = "/root"
         env["USER"] = "root"
+        env["SHELL"] = "/usr/bin/bash"
         env["TERM"] = "xterm-256color"
         env["LANG"] = "C.UTF-8"
         env["TMPDIR"] = "/tmp"

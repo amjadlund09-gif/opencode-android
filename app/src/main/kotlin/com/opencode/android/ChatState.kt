@@ -251,11 +251,12 @@ internal object ChatState {
 
                 statusLabel = "Using ${selectedModelDisplay()}..."
                 OpenCodeClient.switchModel(sid, selectedProviderId, selectedModelId)
-                val baselineCount = try {
-                    OpenCodeClient.fetchMessages(sid).first.size
+                val baselineMsgs = try {
+                    OpenCodeClient.fetchMessages(sid).first
                 } catch (_: Exception) {
-                    0
+                    emptyList()
                 }
+                val baselineAssistantCount = baselineMsgs.count { it.role == "assistant" }
                 OpenCodeClient.sendPrompt(sid, text)
                 statusLabel = "Thinking..."
 
@@ -269,12 +270,15 @@ internal object ChatState {
                     if (gen != pollGeneration) break
                     val (serverMsgs, sessionErr, isIdle) = OpenCodeClient.fetchMessages(sid)
                     val assistantCount = serverMsgs.count { it.role == "assistant" }
-                    val hasNewReply = serverMsgs.size > baselineCount && assistantCount > 0
+                    val hasNewReply = assistantCount > baselineAssistantCount
                     if (hasNewReply) {
                         applyServerMessages(serverMsgs, gen, keepPendingIfNotDone = !isIdle)
                     }
-                    if (sessionErr.isNotEmpty()) {
+                    if (sessionErr.isNotEmpty() && (hasNewReply || isIdle)) {
                         errorMessage = sessionErr
+                        mainHandler.post {
+                            if (gen == pollGeneration) messages.removeAll { it.id == tempAssistantId }
+                        }
                         break
                     }
                     val lastAssistant = serverMsgs.lastOrNull { it.role == "assistant" }

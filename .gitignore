@@ -1,0 +1,7 @@
+app/build/
+.platform/agent/
+.platform/settings.properties
+local.properties
+*.apk
+*.idsig
+.DS_Store

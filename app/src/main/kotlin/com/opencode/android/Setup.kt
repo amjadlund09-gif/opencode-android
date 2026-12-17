@@ -742,7 +742,7 @@ internal object Setup {
         )
     }
 
-    private fun aptPreamble(): String = """
+    internal fun aptPreamble(): String = """
         export DEBIAN_FRONTEND=noninteractive
         export APT_LISTCHANGES_FRONTEND=none
         export TMPDIR=/tmp

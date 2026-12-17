@@ -104,7 +104,7 @@ internal object OpenCodeServer {
             ),
             cwd = "/workspace",
             mergeStderr = true,
-            extraEnv = mapOf("OPENCODE_SERVER_PASSWORD" to pass),
+            extraEnv = mapOf("OPENCODE_SERVER_PASSWORD" to pass) + McpSecrets.envMap(),
             listener = object : ProcessListener {
                 private val lineBuf = StringBuilder()
 

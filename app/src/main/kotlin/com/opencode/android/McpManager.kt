@@ -36,7 +36,7 @@ internal object McpManager {
     var busyLabel by mutableStateOf("")
         private set
     var lastError by mutableStateOf("")
-        private set
+        internal set
     var openCodeRaw by mutableStateOf("")
         private set
     var openCodeChecked by mutableStateOf(false)
